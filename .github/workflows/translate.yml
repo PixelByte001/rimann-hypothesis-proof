@@ -1,0 +1,52 @@
+name: Translate Lean export
+
+on:
+  workflow_dispatch:
+    inputs:
+      names:
+        description: "Declaration names, separated by spaces"
+        required: true
+        default: "riemannHypothesis"
+
+jobs:
+  translate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download and unpack the export
+        run: |
+          df -h .
+          curl -fL --retry 3 -O https://math.mit.edu/~drew/shortgrh/readable-solution.ndjson.zst
+          curl -fL --retry 3 -O https://math.mit.edu/~drew/shortgrh/exports.sha256
+          zstd -d --long=31 --rm readable-solution.ndjson.zst
+          sha256sum readable-solution.ndjson | tee actual.sha256
+          cat exports.sha256
+          hash=$(cut -d' ' -f1 actual.sha256)
+          grep -qi "$hash" exports.sha256 || { echo "Checksum does not match"; exit 1; }
+
+      - name: Build the index
+        run: |
+          python3 proof_english.py index readable-solution.ndjson rh.db
+          rm readable-solution.ndjson
+          df -h .
+
+      - name: Translate
+        env:
+          NAMES: ${{ inputs.names }}
+        run: |
+          mkdir out
+          cp actual.sha256 out/
+          read -r -a list <<< "$NAMES"
+          n=0
+          for name in "${list[@]}"; do
+            n=$((n+1))
+            python3 proof_english.py show rh.db "$name" "out/$n.txt"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: translation
+          path: out/
+          retention-days: 3
