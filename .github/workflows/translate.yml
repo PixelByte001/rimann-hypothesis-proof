@@ -6,7 +6,7 @@ on:
       names:
         description: "Declaration names, separated by spaces"
         required: true
-        default: "riemannHypothesis"
+        default: "New.zeta_zeros_on_line New.grh"
 
 jobs:
   translate:
@@ -43,6 +43,7 @@ jobs:
           for name in "${list[@]}"; do
             n=$((n+1))
             python3 proof_english.py show rh.db "$name" "out/$n.txt"
+            python3 readable.py "out/$n.txt" "out/$n.readable.txt" || echo "No outline for $name"
           done
 
       - uses: actions/upload-artifact@v4
