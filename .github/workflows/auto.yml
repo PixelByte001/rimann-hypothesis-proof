@@ -1,0 +1,94 @@
+name: Auto translate
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "How many batches to run in a row"
+        default: "2"
+      minutes:
+        description: "Translating minutes per batch (at most 240)"
+        default: "60"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: auto-translate
+
+jobs:
+  batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore saved index
+        id: index
+        uses: actions/cache/restore@v4
+        with:
+          path: rh.db.zst
+          key: rh-index-v1
+
+      - name: Restore progress
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: progress-${{ github.run_id }}
+          restore-keys: progress-
+
+      - name: Unpack saved index
+        if: steps.index.outputs.cache-hit == 'true'
+        run: zstd -d --rm rh.db.zst -o rh.db
+
+      - name: Build index (first time only)
+        if: steps.index.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 3 -O https://math.mit.edu/~drew/shortgrh/readable-solution.ndjson.zst
+          curl -fL --retry 3 -O https://math.mit.edu/~drew/shortgrh/exports.sha256
+          zstd -d --long=31 --rm readable-solution.ndjson.zst
+          hash=$(sha256sum readable-solution.ndjson | cut -d' ' -f1)
+          grep -qi "$hash" exports.sha256 || { echo "Checksum does not match"; exit 1; }
+          python3 proof_english.py index readable-solution.ndjson rh.db
+          rm readable-solution.ndjson
+          zstd -T0 -3 rh.db -o rh.db.zst
+          ls -l rh.db rh.db.zst
+
+      - name: Save index
+        if: steps.index.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: rh.db.zst
+          key: rh-index-v1
+
+      - name: Translate a batch
+        id: crawl
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          rm -f rh.db.zst
+          python3 crawl.py rh.db riemannHypothesis state out --minutes "$MINUTES"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: batch-${{ github.run_number }}
+          path: out/
+          compression-level: 0
+          retention-days: 14
+
+      - name: Save progress
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: progress-${{ github.run_id }}
+
+      - name: Start the next batch
+        if: steps.crawl.outputs.more == 'true' && inputs.rounds > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUNDS: ${{ inputs.rounds }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          gh workflow run auto.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f rounds=$((ROUNDS-1)) -f minutes="$MINUTES"
